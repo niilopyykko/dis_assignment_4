@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 
@@ -27,6 +28,14 @@ var columns = []string{
 // the column that identifies a row
 const keyColumn = "column_name"
 
+// for SELECT
+var columnList = strings.Join(columns, ", ")
+
+// searched columns
+var searchFields = []string{
+	"column_name", "description", "data_type", "example_value", "business_meaning",
+}
+
 func main() {
 	ctx := context.Background()
 
@@ -45,7 +54,13 @@ func main() {
 		loadData(ctx, db, coll, csvPath())
 		return
 	}
-	fmt.Println("usage: go run . load")
+	if len(os.Args) > 2 && os.Args[1] == "search" {
+		for _, row := range searchAll(ctx, db, coll, os.Args[2]) {
+			fmt.Println(row["source"], row["column_name"], row["description"])
+		}
+		return
+	}
+	fmt.Println("usage: go run . load | search <word>")
 }
 
 // CSV_PATH if set, else the data dictionary
@@ -188,4 +203,116 @@ func insertMongo(ctx context.Context, coll *mongo.Collection, row Row) error {
 	row["_id"] = row[keyColumn]
 	_, err := coll.ReplaceOne(ctx, bson.M{"_id": row["_id"]}, row, options.Replace().SetUpsert(true))
 	return err
+}
+
+// rows -> []Row
+func scanRows(rows *sql.Rows) []Row {
+	result := []Row{}
+	for rows.Next() {
+		// Scan needs pointers
+		vals := make([]string, len(columns))
+		dest := []any{}
+		for i := range vals {
+			dest = append(dest, &vals[i])
+		}
+		err := rows.Scan(dest...)
+		if err != nil {
+			log.Println("scan:", err)
+			continue
+		}
+		row := Row{}
+		for i, col := range columns {
+			row[col] = vals[i]
+		}
+		result = append(result, row)
+	}
+	return result
+}
+
+// sql
+func searchSQL(ctx context.Context, db *sql.DB, term string) []Row {
+	conds := []string{}
+	for _, f := range searchFields {
+		conds = append(conds, f+" ILIKE $1")
+	}
+	query := "SELECT " + columnList + " FROM dictionary WHERE " +
+		strings.Join(conds, " OR ") + " ORDER BY column_name"
+	rows, err := db.QueryContext(ctx, query, "%"+term+"%")
+	if err != nil {
+		log.Println("postgres:", err)
+		return nil
+	}
+	defer rows.Close()
+	return scanRows(rows)
+}
+
+// mongo
+func searchMongo(ctx context.Context, coll *mongo.Collection, term string) []Row {
+	conds := []bson.M{}
+	for _, f := range searchFields {
+		conds = append(conds, bson.M{f: bson.M{"$regex": regexp.QuoteMeta(term), "$options": "i"}})
+	}
+	// "i" = ignore case
+	cursor, err := coll.Find(ctx, bson.M{"$or": conds})
+	if err != nil {
+		log.Println("mongo:", err)
+		return nil
+	}
+	var result []Row
+	err = cursor.All(ctx, &result)
+	if err != nil {
+		log.Println("mongo:", err)
+		return nil
+	}
+	return result
+}
+
+// both dbs, no dupes
+func searchAll(ctx context.Context, db *sql.DB, coll *mongo.Collection, term string) []Row {
+	result := []Row{}
+	// id -> index in result
+	position := map[string]int{}
+
+	for _, row := range searchSQL(ctx, db, term) {
+		row["source"] = "sql"
+		position[row[keyColumn]] = len(result)
+		result = append(result, row)
+	}
+	for _, row := range searchMongo(ctx, coll, term) {
+		i, seen := position[row[keyColumn]]
+		if seen {
+			result[i]["source"] = "both"
+		} else {
+			row["source"] = "mongo"
+			result = append(result, row)
+		}
+	}
+	return result
+}
+
+func getSQLRow(ctx context.Context, db *sql.DB, id string) (Row, bool) {
+	rows, err := db.QueryContext(ctx, "SELECT "+columnList+" FROM dictionary WHERE column_name = $1", id)
+	if err != nil {
+		log.Println("postgres:", err)
+		return nil, false
+	}
+	defer rows.Close()
+	found := scanRows(rows)
+	if len(found) == 0 {
+		return nil, false
+	}
+	return found[0], true
+}
+
+func getMongoRow(ctx context.Context, coll *mongo.Collection, id string) (Row, bool) {
+	var row Row
+	err := coll.FindOne(ctx, bson.M{"_id": id}).Decode(&row)
+	if err == mongo.ErrNoDocuments {
+		return nil, false
+	}
+	if err != nil {
+		log.Println("mongo:", err)
+		return nil, false
+	}
+	return row, true
 }
