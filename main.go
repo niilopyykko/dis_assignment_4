@@ -60,7 +60,11 @@ func main() {
 		}
 		return
 	}
-	fmt.Println("usage: go run . load | search <word>")
+	if len(os.Args) > 4 && os.Args[1] == "update" {
+		updateRow(ctx, db, coll, os.Args[2], os.Args[3], os.Args[4])
+		return
+	}
+	fmt.Println("usage: go run . load | search <word> | update <column> <field> <value>")
 }
 
 // CSV_PATH if set, else the data dictionary
