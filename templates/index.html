@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Data dictionary search</title>
+</head>
+<body>
+  <h1>Data dictionary search</h1>
+  <p>
+    Assignment description did not really make it easy to know what to do.
+    At the time of making this (20.11.2026 18:10), the only attached CSV was the data dictionary, so that is what is used as the data.
+  </p>
+  <form action="/search" method="get">
+    <input type="text" name="q" placeholder="Search query" value="{{.Query}}">
+    <select name="db">
+      <option value="all" {{if eq .DB "all"}}selected{{end}}>All</option>
+      <option value="sql" {{if eq .DB "sql"}}selected{{end}}>SQL</option>
+      <option value="mongo" {{if eq .DB "mongo"}}selected{{end}}>Mongo</option>
+      <option value="both" {{if eq .DB "both"}}selected{{end}}>Both</option>
+    </select>
+    <button type="submit">Search</button>
+  </form>
+
+  <table border="1">
+    <thead>
+      <tr>
+        <th>Column name</th>
+        <th>Description</th>
+        <th>Data type</th>
+        <th>Example value</th>
+        <th>Business meaning</th>
+        <th>Source</th>
+      </tr>
+    </thead>
+    <tbody>
+      {{range .Results}}
+      <tr>
+        <td>{{.column_name}}</td>
+        <td>{{.description}}</td>
+        <td>{{.data_type}}</td>
+        <td>{{.example_value}}</td>
+        <td>{{.business_meaning}}</td>
+        <td>{{.source}}</td>
+      </tr>
+      {{else}}
+      <tr><td colspan="6">No results found</td></tr>
+      {{end}}
+    </tbody>
+  </table>
+
+  <h2>Update a row</h2>
+  <form action="/update" method="post">
+    <input type="text" name="id" placeholder="Column name, e.g. Order_ID">
+    <select name="field">
+      <option value="description">Description</option>
+      <option value="data_type">Data type</option>
+      <option value="example_value">Example value</option>
+      <option value="business_meaning">Business meaning</option>
+    </select>
+    <input type="text" name="value" placeholder="New value">
+    <button type="submit">Update</button>
+  </form>
+</body>
+</html>

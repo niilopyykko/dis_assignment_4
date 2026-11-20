@@ -49,22 +49,12 @@ func main() {
 	fmt.Println("Connected to both databases")
 	setupSchema(ctx, db)
 
-	// "go run . load" loads the csv
+	// "go run . load" loads the csv and quits, plain "go run ." starts the site
 	if len(os.Args) > 1 && os.Args[1] == "load" {
 		loadData(ctx, db, coll, csvPath())
 		return
 	}
-	if len(os.Args) > 2 && os.Args[1] == "search" {
-		for _, row := range searchAll(ctx, db, coll, os.Args[2]) {
-			fmt.Println(row["source"], row["column_name"], row["description"])
-		}
-		return
-	}
-	if len(os.Args) > 4 && os.Args[1] == "update" {
-		updateRow(ctx, db, coll, os.Args[2], os.Args[3], os.Args[4])
-		return
-	}
-	fmt.Println("usage: go run . load | search <word> | update <column> <field> <value>")
+	startServer(db, coll)
 }
 
 // CSV_PATH if set, else the data dictionary
