@@ -2,63 +2,132 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <title>Data dictionary search</title>
+  <title>Sales search</title>
 </head>
 <body>
-  <h1>Data dictionary search</h1>
-  <p>
-    Assignment description did not really make it easy to know what to do.
-    At the time of making this (20.11.2026 18:10), the only attached CSV was the data dictionary, so that is what is used as the data.
-  </p>
+  <h1>Sales search</h1>
+
   <form action="/search" method="get">
+    <input type="hidden" name="id" value="{{.DetailID}}">
+    <input type="hidden" name="product" value="{{.ProductID}}">
+    <input type="hidden" name="customer" value="{{.CustomerID}}">
+    <input type="hidden" name="sort" value="{{.Sort}}">
+    <input type="hidden" name="dir" value="{{.Dir}}">
     <input type="text" name="q" placeholder="Search query" value="{{.Query}}">
-    <select name="db">
+    <select name="db" onchange="this.form.submit()">
       <option value="all" {{if eq .DB "all"}}selected{{end}}>All</option>
-      <option value="sql" {{if eq .DB "sql"}}selected{{end}}>SQL</option>
-      <option value="mongo" {{if eq .DB "mongo"}}selected{{end}}>Mongo</option>
+      <option value="mongo" {{if eq .DB "mongo"}}selected{{end}}>Mongo only</option>
+      <option value="sql" {{if eq .DB "sql"}}selected{{end}}>SQL only</option>
       <option value="both" {{if eq .DB "both"}}selected{{end}}>Both</option>
+      <option value="mongoboth" {{if eq .DB "mongoboth"}}selected{{end}}>Mongo + Both</option>
+      <option value="sqlboth" {{if eq .DB "sqlboth"}}selected{{end}}>SQL + Both</option>
     </select>
-    <button type="submit">Search</button>
   </form>
 
-  <table border="1">
-    <thead>
-      <tr>
-        <th>Column name</th>
-        <th>Description</th>
-        <th>Data type</th>
-        <th>Example value</th>
-        <th>Business meaning</th>
-        <th>Source</th>
-      </tr>
-    </thead>
-    <tbody>
-      {{range .Results}}
-      <tr>
-        <td>{{.column_name}}</td>
-        <td>{{.description}}</td>
-        <td>{{.data_type}}</td>
-        <td>{{.example_value}}</td>
-        <td>{{.business_meaning}}</td>
-        <td>{{.source}}</td>
-      </tr>
-      {{else}}
-      <tr><td colspan="6">No results found</td></tr>
-      {{end}}
-    </tbody>
+  <table width="100%" style="table-layout: fixed">
+    <!-- first row: the result count and the panel title. a fixed height keeps both tables starting at the same place -->
+    <tr style="height: 60px">
+      <td valign="bottom" width="60%">
+        <p style="margin: 0 0 6px 0">{{.Total}} results, page {{.Page}} / {{.Pages}}</p>
+      </td>
+      <td valign="bottom" width="40%">
+        {{if .Product}}
+        <small>read only</small>
+        <h2 style="margin: 0 0 6px 0">{{.Product.Title}}</h2>
+        {{else if .Customer}}
+        <small>read only</small>
+        <h2 style="margin: 0 0 6px 0">{{.Customer.Title}}</h2>
+        {{else if .DetailID}}
+        <small>edit menu</small>
+        <h2 style="margin: 0 0 6px 0">Transaction {{.DetailID}}</h2>
+        {{else}}
+        <small>Press a transaction id to open its edit menu, or a product or customer to see a summary.</small>
+        {{end}}
+      </td>
+    </tr>
+
+    <tr>
+      <td valign="top">
+        <table border="1" width="100%">
+          <tr>
+            {{range .Headers}}<th>{{if .Eyebrow}}<small>{{.Eyebrow}}</small><br>{{end}}<a href="{{.URL}}">{{.Label}}{{.Arrow}}</a></th>{{end}}
+          </tr>
+          {{range .Results}}
+          <tr>
+            <td><a href="/search?q={{$.Query}}&db={{$.DB}}&page={{$.Page}}&sort={{$.Sort}}&dir={{$.Dir}}&id={{.transaction_id}}">{{.transaction_id}}</a></td>
+            {{if $.ShowShared}}<td>{{.order_date}}</td><td>{{.country}}</td><td>{{.sales_amount}}</td>{{end}}
+            {{if $.ShowSQL}}<td>{{if .product_id}}<a href="/search?q={{$.Query}}&db={{$.DB}}&page={{$.Page}}&sort={{$.Sort}}&dir={{$.Dir}}&product={{.product_id}}">{{if .product_name}}{{.product_name}}{{else}}{{.product_id}}{{end}}</a>{{end}}</td>{{end}}
+            {{if $.ShowMongo}}<td>{{if .customer_id}}<a href="/search?q={{$.Query}}&db={{$.DB}}&page={{$.Page}}&sort={{$.Sort}}&dir={{$.Dir}}&customer={{.customer_id}}">{{if .customer_name}}{{.customer_name}}{{else}}{{.customer_id}}{{end}}</a>{{end}}</td>{{end}}
+          </tr>
+          {{else}}
+          <tr><td colspan="6">No results found</td></tr>
+          {{end}}
+        </table>
+
+        <p>
+          {{if gt .Page 1}}<a href="/search?q={{.Query}}&db={{.DB}}&page={{.Prev}}&sort={{.Sort}}&dir={{.Dir}}&id={{.DetailID}}&product={{.ProductID}}&customer={{.CustomerID}}">Previous</a>{{end}}
+          {{if lt .Page .Pages}}<a href="/search?q={{.Query}}&db={{.DB}}&page={{.Next}}&sort={{.Sort}}&dir={{.Dir}}&id={{.DetailID}}&product={{.ProductID}}&customer={{.CustomerID}}">Next</a>{{end}}
+        </p>
+      </td>
+
+      <td valign="top">
+        {{if .Product}}
+        <table border="1" width="100%" style="table-layout: fixed">
+          <col width="40%"><col width="60%">
+          <tr>{{range .Product.Head}}<th>{{.}}</th>{{end}}</tr>
+          {{range .Product.Rows}}
+          <tr>{{range .}}<td>{{.}}</td>{{end}}</tr>
+          {{else}}
+          <tr><td>No rows</td></tr>
+          {{end}}
+        </table>
+        {{else if .Customer}}
+        <table border="1" width="100%" style="table-layout: fixed">
+          <col width="40%"><col width="60%">
+          <tr>{{range .Customer.Head}}<th>{{.}}</th>{{end}}</tr>
+          {{range .Customer.Rows}}
+          <tr>{{range .}}<td>{{.}}</td>{{end}}</tr>
+          {{else}}
+          <tr><td>No rows</td></tr>
+          {{end}}
+        </table>
+        {{else if .DetailID}}
+        <table border="1" width="100%" style="table-layout: fixed">
+          <col width="40%"><col width="60%">
+          {{if .SQLStamp}}<tr><th>Postgres updated_at</th><td>{{.SQLStamp}}</td></tr>{{end}}
+          {{if .MongoStamp}}<tr><th>Mongo updated_at</th><td>{{.MongoStamp}}</td></tr>{{end}}
+          {{if .ShowSync}}<tr><th>Replication</th><td>{{if .InSync}}In sync{{else}}Not in sync{{end}}</td></tr>{{end}}
+          {{range .Detail}}
+          <tr>
+            <th>{{.Name}} ({{.Where}})</th>
+            <td>
+              {{if .Editable}}
+              <form action="/update" method="post">
+                <input type="hidden" name="id" value="{{$.DetailID}}">
+                <input type="hidden" name="field" value="{{.Name}}">
+                {{if eq .Input "select"}}
+                {{$field := .}}
+                <select name="value">
+                  {{range .Options}}<option value="{{.}}" {{if eq . $field.Value}}selected{{end}}>{{if .}}{{.}}{{else}}(empty){{end}}</option>{{end}}
+                </select>
+                {{else}}
+                <input type="{{.Input}}" name="value" value="{{.Value}}" {{if .Step}}step="{{.Step}}"{{end}} {{if .Suggestions}}list="suggest-{{.Name}}"{{end}}>
+                {{if .Suggestions}}
+                <datalist id="suggest-{{.Name}}">{{range .Suggestions}}<option value="{{.}}">{{end}}</datalist>
+                {{end}}
+                {{end}}
+                <button type="submit">Save</button>
+              </form>
+              {{else}}
+              {{.Value}}
+              {{end}}
+            </td>
+          </tr>
+          {{end}}
+        </table>
+        {{end}}
+      </td>
+    </tr>
   </table>
-
-  <h2>Update a row</h2>
-  <form action="/update" method="post">
-    <input type="text" name="id" placeholder="Column name, e.g. Order_ID">
-    <select name="field">
-      <option value="description">Description</option>
-      <option value="data_type">Data type</option>
-      <option value="example_value">Example value</option>
-      <option value="business_meaning">Business meaning</option>
-    </select>
-    <input type="text" name="value" placeholder="New value">
-    <button type="submit">Update</button>
-  </form>
 </body>
 </html>

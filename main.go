@@ -1,13 +1,17 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/csv"
 	"fmt"
 	"log"
+	"math"
 	"os"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -17,23 +21,123 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
-// column name -> value, all strings
+// one row: column name -> text
 type Row map[string]string
 
-// csv order
-var columns = []string{
-	"column_name", "description", "data_type", "example_value", "business_meaning", "updated_at",
+// id of a row
+const keyColumn = "transaction_id"
+
+// in both dbs (copied between them)
+var bothColumns = []string{
+	"transaction_id", "order_id", "customer_id", "product_id", "store_id", "order_date",
+	"order_time", "order_year", "order_status", "sales_channel", "country", "sales_amount",
 }
 
-// the column that identifies a row
-const keyColumn = "column_name"
+// only in postgres
+var sqlOnlyColumns = []string{
+	"store_name", "region", "city", "product_name", "product_category", "product_subcategory",
+	"quantity", "unit_price", "discount_percentage", "cost_amount", "profit", "inventory_level",
+}
 
-// for SELECT
-var columnList = strings.Join(columns, ", ")
+// only in mongo
+var mongoOnlyColumns = []string{
+	"customer_name", "customer_age", "customer_gender", "customer_segment", "customer_rating",
+	"sales_representative", "promotion_code", "return_flag", "return_reason",
+	"shipping_method", "delivery_days", "payment_method",
+}
 
-// searched columns
-var searchFields = []string{
-	"column_name", "description", "data_type", "example_value", "business_meaning",
+// csv must have all of these
+var allColumns = slices.Concat(bothColumns, sqlOnlyColumns, mongoOnlyColumns)
+
+// the data columns each db holds
+var sqlDataColumns = slices.Concat(bothColumns, sqlOnlyColumns)
+var mongoDataColumns = slices.Concat(bothColumns, mongoOnlyColumns)
+
+// plus updated_at = version, newer wins in replication
+var sqlColumns = slices.Concat(sqlDataColumns, []string{"updated_at"})
+var mongoColumns = slices.Concat(mongoDataColumns, []string{"updated_at"})
+
+// where does column live: "sql", "mongo" or "both"
+func whereIs(column string) string {
+	if slices.Contains(sqlOnlyColumns, column) {
+		return "sql"
+	}
+	if slices.Contains(mongoOnlyColumns, column) {
+		return "mongo"
+	}
+	return "both"
+}
+
+// not listed = text
+var columnType = map[string]string{
+	"customer_age": "int", "quantity": "int", "delivery_days": "int",
+	"customer_rating": "int", "inventory_level": "int", "order_year": "int",
+	"unit_price": "float", "discount_percentage": "float", "sales_amount": "float",
+	"cost_amount": "float", "profit": "float",
+	"order_date": "date", "order_time": "time",
+}
+
+// text -> real type for db. empty = NULL
+func toValue(column string, text string) (any, error) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return nil, nil
+	}
+	switch columnType[column] {
+	case "int":
+		// csv has 28.0, so parse as float first
+		number, err := strconv.ParseFloat(text, 64)
+		if err != nil || number != math.Trunc(number) {
+			return nil, fmt.Errorf("%s must be a whole number", column)
+		}
+		return int64(number), nil
+	case "float":
+		number, err := strconv.ParseFloat(text, 64)
+		if err != nil {
+			return nil, fmt.Errorf("%s must be a number", column)
+		}
+		return number, nil
+	case "date":
+		date, err := time.Parse(time.DateOnly, text)
+		if err != nil {
+			return nil, fmt.Errorf("%s must look like 2025-01-31", column)
+		}
+		return date, nil
+	case "time":
+		_, err := time.Parse(time.TimeOnly, text)
+		if err != nil {
+			return nil, fmt.Errorf("%s must look like 13:45:00", column)
+		}
+		return text, nil
+	}
+	return text, nil
+}
+
+// mongo value -> text
+func toText(value any) string {
+	switch typed := value.(type) {
+	case nil:
+		return ""
+	case string:
+		return typed
+	case int64:
+		return strconv.FormatInt(typed, 10)
+	case float64:
+		return strconv.FormatFloat(typed, 'f', 2, 64)
+	case bson.DateTime:
+		return typed.Time().UTC().Format(time.DateOnly)
+	}
+	return fmt.Sprint(value)
+}
+
+// now as text, same length always so string compare works
+func now() string {
+	return time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
+}
+
+// environment variable, or the fallback if it is empty
+func getenv(name string, fallback string) string {
+	return cmp.Or(os.Getenv(name), fallback)
 }
 
 func main() {
@@ -44,27 +148,21 @@ func main() {
 
 	client := connectMongo(ctx)
 	defer client.Disconnect(ctx)
-	coll := client.Database("assignment_db").Collection("dictionary")
+	collection := client.Database("assignment_db").Collection("sales")
 
 	fmt.Println("Connected to both databases")
 	setupSchema(ctx, db)
 
-	// "go run . load" loads the csv and quits, plain "go run ." starts the site
+	// "go run . load" = fill dbs and quit. no arg = start site
 	if len(os.Args) > 1 && os.Args[1] == "load" {
-		loadData(ctx, db, coll, csvPath())
+		loadData(ctx, db, collection, getenv("CSV_PATH", "data/Sales_transactions_2022_2025.csv"))
 		return
 	}
-	startServer(db, coll)
+	loadOptions(ctx, db, collection)
+	startServer(db, collection)
 }
 
-// CSV_PATH if set, else the data dictionary
-func csvPath() string {
-	path := getenv("CSV_PATH", "data/sales_data_dictionary.csv")
-	fmt.Println("Using", path)
-	return path
-}
-
-// creates the table if it's missing
+// make table if missing
 func setupSchema(ctx context.Context, db *sql.DB) {
 	schema, err := os.ReadFile("schema.sql")
 	if err != nil {
@@ -76,20 +174,12 @@ func setupSchema(ctx context.Context, db *sql.DB) {
 	}
 }
 
-func getenv(key string, def string) string {
-	v := os.Getenv(key)
-	if v == "" {
-		return def
-	}
-	return v
-}
-
 func connectPostgres(ctx context.Context) *sql.DB {
-	dsn := fmt.Sprintf("postgres://%s:%s@localhost:5432/%s?sslmode=disable",
+	address := fmt.Sprintf("postgres://%s:%s@localhost:5432/%s?sslmode=disable",
 		getenv("POSTGRES_USER", "postgres"),
 		getenv("POSTGRES_PASSWORD", ""),
 		getenv("POSTGRES_DB", "postgres"))
-	db, err := sql.Open("pgx", dsn)
+	db, err := sql.Open("pgx", address)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -101,10 +191,12 @@ func connectPostgres(ctx context.Context) *sql.DB {
 }
 
 func connectMongo(ctx context.Context) *mongo.Client {
-	uri := fmt.Sprintf("mongodb://%s:%s@localhost:27017",
+	address := fmt.Sprintf("mongodb://%s:%s@localhost:27017",
 		getenv("MONGO_INITDB_ROOT_USERNAME", "root"),
 		getenv("MONGO_INITDB_ROOT_PASSWORD", ""))
-	client, err := mongo.Connect(options.Client().ApplyURI(uri))
+	// give up fast if mongo is down
+	clientOptions := options.Client().ApplyURI(address).SetServerSelectionTimeout(3 * time.Second)
+	client, err := mongo.Connect(clientOptions)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -115,198 +207,245 @@ func connectMongo(ctx context.Context) *mongo.Client {
 	return client
 }
 
-// fixed length, compares as string
-func now() string {
-	return time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
-}
+// each csv row cut by column: sql part to postgres, mongo part to mongo
+func loadData(ctx context.Context, db *sql.DB, collection *mongo.Collection, path string) {
+	file, err := os.Open(path)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer file.Close()
+	records, err := csv.NewReader(file).ReadAll()
+	if err != nil {
+		log.Fatal(err)
+	}
 
-// i % 3 picks the db
-func loadData(ctx context.Context, db *sql.DB, coll *mongo.Collection, csvPath string) {
-	f, err := os.Open(csvPath)
-	if err != nil {
-		log.Fatal(err)
+	// header to lowercase so it matches our names
+	header := []string{}
+	for _, headerName := range records[0] {
+		header = append(header, strings.ToLower(strings.TrimSpace(headerName)))
 	}
-	defer f.Close()
-	// header row
-	records, err := csv.NewReader(f).ReadAll()
-	if err != nil {
-		log.Fatal(err)
+	for _, column := range allColumns {
+		if !slices.Contains(header, column) {
+			log.Fatal("column missing from csv: ", column)
+		}
 	}
-	// every column from the table must be in the csv
-	for _, col := range columns {
-		if col == "updated_at" {
+
+	// id -> whole record. to catch identical duplicates
+	seen := map[string]string{}
+	skipped := 0
+	rows := []Row{}
+	for _, record := range records[1:] {
+		row := Row{}
+		for position, column := range header {
+			row[column] = record[position]
+		}
+		wholeRecord := strings.Join(record, "\x00")
+		earlierRecord, isDuplicate := seen[row[keyColumn]]
+		if isDuplicate {
+			if earlierRecord != wholeRecord {
+				log.Fatal("same id but different data: ", row[keyColumn])
+			}
+			skipped++
 			continue
 		}
-		found := false
-		for _, h := range records[0] {
-			if strings.ToLower(strings.TrimSpace(h)) == col {
-				found = true
-			}
-		}
-		if !found {
-			log.Fatal("column missing from csv: ", col)
-		}
+		seen[row[keyColumn]] = wholeRecord
+		rows = append(rows, row)
 	}
-	for i, record := range records[1:] {
-		row := Row{}
-		for j, col := range records[0] {
-			// match table columns
-			row[strings.ToLower(strings.TrimSpace(col))] = record[j]
-		}
+	fmt.Println("Skipped", skipped, "identical duplicates")
+
+	cleanRows(rows)
+
+	for _, row := range rows {
 		row["updated_at"] = now()
-
-		// 0 sql, 1 mongo, 2 both
-		group := i % 3
-		if group == 0 || group == 2 {
-			err = insertSQL(ctx, db, row)
-			if err != nil {
-				log.Fatal(err)
-			}
-		}
-		if group == 1 || group == 2 {
-			err = insertMongo(ctx, coll, row)
-			if err != nil {
-				log.Fatal(err)
-			}
-		}
-	}
-}
-
-// upsert
-func insertSQL(ctx context.Context, db *sql.DB, row Row) error {
-	// $1, $2.. and the update part
-	places := []string{}
-	args := []any{}
-	sets := []string{}
-	for i, name := range columns {
-		places = append(places, fmt.Sprintf("$%d", i+1))
-		args = append(args, row[name])
-		if name != keyColumn {
-			sets = append(sets, name+" = EXCLUDED."+name)
-		}
-	}
-	query := "INSERT INTO dictionary (" + strings.Join(columns, ", ") + ") VALUES (" +
-		strings.Join(places, ", ") + ") ON CONFLICT (column_name) DO UPDATE SET " +
-		strings.Join(sets, ", ")
-	_, err := db.ExecContext(ctx, query, args...)
-	return err
-}
-
-// upsert
-func insertMongo(ctx context.Context, coll *mongo.Collection, row Row) error {
-	row["_id"] = row[keyColumn]
-	_, err := coll.ReplaceOne(ctx, bson.M{"_id": row["_id"]}, row, options.Replace().SetUpsert(true))
-	return err
-}
-
-// rows -> []Row
-func scanRows(rows *sql.Rows) []Row {
-	result := []Row{}
-	for rows.Next() {
-		// Scan needs pointers
-		vals := make([]string, len(columns))
-		dest := []any{}
-		for i := range vals {
-			dest = append(dest, &vals[i])
-		}
-		err := rows.Scan(dest...)
+		err = insertSQL(ctx, db, row)
 		if err != nil {
-			log.Println("scan:", err)
-			continue
+			log.Fatal(err)
 		}
-		row := Row{}
-		for i, col := range columns {
-			row[col] = vals[i]
+		err = insertMongo(ctx, collection, row)
+		if err != nil {
+			log.Fatal(err)
 		}
-		result = append(result, row)
 	}
-	return result
+	fmt.Println("Loaded", len(rows), "rows")
 }
 
-// sql
-func searchSQL(ctx context.Context, db *sql.DB, term string) []Row {
-	conds := []string{}
-	for _, f := range searchFields {
-		conds = append(conds, f+" ILIKE $1")
+// insert or overwrite in postgres
+func insertSQL(ctx context.Context, db *sql.DB, row Row) error {
+	placeholders := []string{}
+	values := []any{}
+	updates := []string{}
+	for position, column := range sqlColumns {
+		placeholders = append(placeholders, fmt.Sprintf("$%d", position+1))
+		value, err := toValue(column, row[column])
+		if err != nil {
+			return err
+		}
+		values = append(values, value)
+		if column != keyColumn {
+			updates = append(updates, column+" = EXCLUDED."+column)
+		}
 	}
-	query := "SELECT " + columnList + " FROM dictionary WHERE " +
-		strings.Join(conds, " OR ") + " ORDER BY column_name"
+	query := "INSERT INTO sales (" + strings.Join(sqlColumns, ", ") + ") VALUES (" +
+		strings.Join(placeholders, ", ") + ") ON CONFLICT (transaction_id) DO UPDATE SET " +
+		strings.Join(updates, ", ")
+	_, err := db.ExecContext(ctx, query, values...)
+	return err
+}
+
+// insert or overwrite in mongo
+func insertMongo(ctx context.Context, collection *mongo.Collection, row Row) error {
+	document := bson.M{"_id": row[keyColumn]}
+	for _, column := range mongoColumns {
+		value, err := toValue(column, row[column])
+		if err != nil {
+			return err
+		}
+		document[column] = value
+	}
+	_, err := collection.ReplaceOne(ctx, bson.M{"_id": row[keyColumn]}, document, options.Replace().SetUpsert(true))
+	return err
+}
+
+// ids where any of the columns has the term
+func searchSQL(ctx context.Context, db *sql.DB, term string, columns []string) []string {
+	conditions := []string{}
+	for _, column := range columns {
+		// ::text so numbers and dates work too
+		conditions = append(conditions, column+"::text ILIKE $1")
+	}
+	query := "SELECT transaction_id FROM sales WHERE " +
+		strings.Join(conditions, " OR ") + " ORDER BY transaction_id"
 	rows, err := db.QueryContext(ctx, query, "%"+term+"%")
 	if err != nil {
 		log.Println("postgres:", err)
 		return nil
 	}
 	defer rows.Close()
-	return scanRows(rows)
-}
-
-// mongo
-func searchMongo(ctx context.Context, coll *mongo.Collection, term string) []Row {
-	conds := []bson.M{}
-	for _, f := range searchFields {
-		conds = append(conds, bson.M{f: bson.M{"$regex": regexp.QuoteMeta(term), "$options": "i"}})
-	}
-	// "i" = ignore case
-	cursor, err := coll.Find(ctx, bson.M{"$or": conds})
-	if err != nil {
-		log.Println("mongo:", err)
-		return nil
-	}
-	var result []Row
-	err = cursor.All(ctx, &result)
-	if err != nil {
-		log.Println("mongo:", err)
-		return nil
-	}
-	return result
-}
-
-// both dbs, no dupes
-func searchAll(ctx context.Context, db *sql.DB, coll *mongo.Collection, term string) []Row {
-	result := []Row{}
-	// id -> index in result
-	position := map[string]int{}
-
-	for _, row := range searchSQL(ctx, db, term) {
-		row["source"] = "sql"
-		position[row[keyColumn]] = len(result)
-		result = append(result, row)
-	}
-	for _, row := range searchMongo(ctx, coll, term) {
-		i, seen := position[row[keyColumn]]
-		if seen {
-			result[i]["source"] = "both"
-		} else {
-			row["source"] = "mongo"
-			result = append(result, row)
+	ids := []string{}
+	for rows.Next() {
+		var id string
+		err = rows.Scan(&id)
+		if err != nil {
+			log.Println("scan:", err)
+			continue
 		}
+		ids = append(ids, id)
 	}
-	return result
+	err = rows.Err()
+	if err != nil {
+		log.Println("postgres:", err)
+		return nil
+	}
+	return ids
 }
 
+// ids where any of the fields has the term
+func searchMongo(ctx context.Context, collection *mongo.Collection, term string, columns []string) []string {
+	conditions := []bson.M{}
+	for _, column := range columns {
+		// $toString so numbers and dates work too. "i" = ignore case
+		match := bson.M{"$regexMatch": bson.M{
+			"input":   bson.M{"$toString": "$" + column},
+			"regex":   regexp.QuoteMeta(term),
+			"options": "i",
+		}}
+		conditions = append(conditions, bson.M{"$expr": match})
+	}
+	findOptions := options.Find().SetProjection(bson.M{"_id": 1}).SetSort(bson.M{"_id": 1})
+	cursor, err := collection.Find(ctx, bson.M{"$or": conditions}, findOptions)
+	if err != nil {
+		log.Println("mongo:", err)
+		return nil
+	}
+	var documents []Row
+	err = cursor.All(ctx, &documents)
+	if err != nil {
+		log.Println("mongo:", err)
+		return nil
+	}
+	ids := []string{}
+	for _, document := range documents {
+		ids = append(ids, document["_id"])
+	}
+	return ids
+}
+
+// which columns of which db the choice searches
+//
+//	all:       everything in both dbs (a row can match in either)
+//	sql:       only the sql only columns
+//	mongo:     only the mongo only columns
+//	both:      only the shared columns, and the row must match in both dbs
+//	sqlboth:   the sql only and shared columns, in postgres
+//	mongoboth: the mongo only and shared columns, in mongo
+func searchIDs(ctx context.Context, db *sql.DB, collection *mongo.Collection, term string, choice string) []string {
+	switch choice {
+	case "sql":
+		return searchSQL(ctx, db, term, sqlOnlyColumns)
+	case "mongo":
+		return searchMongo(ctx, collection, term, mongoOnlyColumns)
+	case "sqlboth":
+		return searchSQL(ctx, db, term, sqlDataColumns)
+	case "mongoboth":
+		return searchMongo(ctx, collection, term, mongoDataColumns)
+	case "both":
+		sqlIDs := searchSQL(ctx, db, term, bothColumns)
+		inMongo := map[string]bool{}
+		for _, id := range searchMongo(ctx, collection, term, bothColumns) {
+			inMongo[id] = true
+		}
+		return slices.DeleteFunc(sqlIDs, func(id string) bool { return !inMongo[id] })
+	}
+	ids := slices.Concat(
+		searchSQL(ctx, db, term, sqlDataColumns),
+		searchMongo(ctx, collection, term, mongoDataColumns))
+	slices.Sort(ids)
+	return slices.Compact(ids)
+}
+
+// one row from postgres. ::text so we get text back
 func getSQLRow(ctx context.Context, db *sql.DB, id string) (Row, bool) {
-	rows, err := db.QueryContext(ctx, "SELECT "+columnList+" FROM dictionary WHERE column_name = $1", id)
+	textColumns := []string{}
+	for _, column := range sqlColumns {
+		textColumns = append(textColumns, column+"::text")
+	}
+	query := "SELECT " + strings.Join(textColumns, ", ") + " FROM sales WHERE transaction_id = $1"
+
+	// NULL becomes empty text
+	values := make([]sql.NullString, len(sqlColumns))
+	destinations := []any{}
+	for position := range values {
+		destinations = append(destinations, &values[position])
+	}
+	err := db.QueryRowContext(ctx, query, id).Scan(destinations...)
+	if err == sql.ErrNoRows {
+		return nil, false
+	}
 	if err != nil {
 		log.Println("postgres:", err)
 		return nil, false
 	}
-	defer rows.Close()
-	found := scanRows(rows)
-	if len(found) == 0 {
-		return nil, false
+	row := Row{}
+	for position, column := range sqlColumns {
+		row[column] = values[position].String
 	}
-	return found[0], true
+	return row, true
 }
 
-func getMongoRow(ctx context.Context, coll *mongo.Collection, id string) (Row, bool) {
-	var row Row
-	err := coll.FindOne(ctx, bson.M{"_id": id}).Decode(&row)
+// one row from mongo
+func getMongoRow(ctx context.Context, collection *mongo.Collection, id string) (Row, bool) {
+	var document bson.M
+	err := collection.FindOne(ctx, bson.M{"_id": id}).Decode(&document)
 	if err == mongo.ErrNoDocuments {
 		return nil, false
 	}
 	if err != nil {
 		log.Println("mongo:", err)
 		return nil, false
+	}
+	row := Row{}
+	for name, value := range document {
+		row[name] = toText(value)
 	}
 	return row, true
 }
