@@ -140,6 +140,9 @@ func getenv(name string, fallback string) string {
 	return cmp.Or(os.Getenv(name), fallback)
 }
 
+// "-v" after the command prints more progress
+var verbose = slices.Contains(os.Args, "-v")
+
 func main() {
 	ctx := context.Background()
 
@@ -155,10 +158,19 @@ func main() {
 
 	// "go run . load" = fill dbs and quit. no arg = start site
 	if len(os.Args) > 1 && os.Args[1] == "load" {
+		fmt.Println("Loading the data into both databases. This may take 1-5 minutes...")
 		loadData(ctx, db, collection, getenv("CSV_PATH", "data/Sales_transactions_2022_2025.csv"))
+		fmt.Println("Working out the dropdown values...")
+		loadOptions(ctx, db, collection)
+		saveOptions(ctx, db)
+		fmt.Println("Done")
 		return
 	}
-	loadOptions(ctx, db, collection)
+	if !readOptions(ctx, db) {
+		fmt.Println("No saved dropdown values, working them out. This may take a minute...")
+		loadOptions(ctx, db, collection)
+		saveOptions(ctx, db)
+	}
 	startServer(db, collection)
 }
 
@@ -255,7 +267,10 @@ func loadData(ctx context.Context, db *sql.DB, collection *mongo.Collection, pat
 
 	cleanRows(rows)
 
-	for _, row := range rows {
+	for index, row := range rows {
+		if index%5000 == 0 {
+			fmt.Printf("Inserted %d / %d rows\n", index, len(rows))
+		}
 		row["updated_at"] = now()
 		err = insertSQL(ctx, db, row)
 		if err != nil {

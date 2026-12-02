@@ -30,3 +30,11 @@ CREATE TABLE IF NOT EXISTS sales (
     -- version for replication. text on purpose, same length so compare works
     updated_at           TEXT
 );
+
+
+-- dropdown values and suggestions, worked out once by "go run . load"
+CREATE TABLE IF NOT EXISTS option_cache (
+    column_name TEXT PRIMARY KEY,
+    kind        TEXT NOT NULL, -- "options" or "suggestions"
+    vals        JSONB NOT NULL
+);

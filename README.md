@@ -12,6 +12,8 @@ go run . load
 go run .
 ```
 
+`load` fills both databases and takes 1-5 minutes. It only needs to run once; add `-v` for more progress output.
+
 Open http://localhost:8080.
 
 ## Data

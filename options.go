@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"log"
 	"slices"
@@ -61,6 +62,9 @@ func loadOptions(ctx context.Context, db *sql.DB, collection *mongo.Collection) 
 			continue
 		}
 		rememberValues(column, values)
+		if verbose {
+			fmt.Println("  postgres column done:", column)
+		}
 	}
 
 	for _, column := range mongoOnlyColumns {
@@ -75,7 +79,66 @@ func loadOptions(ctx context.Context, db *sql.DB, collection *mongo.Collection) 
 			values = append(values, toText(value))
 		}
 		rememberValues(column, values)
+		if verbose {
+			fmt.Println("  mongo column done:", column)
+		}
 	}
+}
+
+// stores the lists in postgres so the server does not have to work them out again
+func saveOptions(ctx context.Context, db *sql.DB) {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer tx.Rollback()
+	_, err = tx.ExecContext(ctx, "DELETE FROM option_cache")
+	if err != nil {
+		log.Fatal(err)
+	}
+	for kind, lists := range map[string]map[string][]string{"options": columnOptions, "suggestions": suggestions} {
+		for column, values := range lists {
+			encoded, _ := json.Marshal(values)
+			_, err = tx.ExecContext(ctx, "INSERT INTO option_cache (column_name, kind, vals) VALUES ($1, $2, $3)", column, kind, encoded)
+			if err != nil {
+				log.Fatal(err)
+			}
+		}
+	}
+	err = tx.Commit()
+	if err != nil {
+		log.Fatal(err)
+	}
+}
+
+// reads the saved lists. false if there are none yet
+func readOptions(ctx context.Context, db *sql.DB) bool {
+	rows, err := db.QueryContext(ctx, "SELECT column_name, kind, vals FROM option_cache")
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer rows.Close()
+	found := false
+	for rows.Next() {
+		var column, kind string
+		var encoded []byte
+		err = rows.Scan(&column, &kind, &encoded)
+		if err != nil {
+			log.Fatal(err)
+		}
+		values := []string{}
+		err = json.Unmarshal(encoded, &values)
+		if err != nil {
+			log.Fatal(err)
+		}
+		if kind == "options" {
+			columnOptions[column] = values
+		} else {
+			suggestions[column] = values
+		}
+		found = true
+	}
+	return found && rows.Err() == nil
 }
 
 // few values: a dropdown. text with many values: autocomplete. numbers are sorted as numbers
