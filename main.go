@@ -156,22 +156,26 @@ func main() {
 	fmt.Println("Connected to both databases")
 	setupSchema(ctx, db)
 
-	// "go run . load" = fill dbs and quit. no arg = start site
+	// "go run . load" = reload the csv and quit
 	if len(os.Args) > 1 && os.Args[1] == "load" {
-		fmt.Println("Loading the data into both databases. This may take 1-5 minutes...")
-		loadData(ctx, db, collection, getenv("CSV_PATH", "data/Sales_transactions_2022_2025.csv"))
-		fmt.Println("Working out the dropdown values...")
-		loadOptions(ctx, db, collection)
-		saveOptions(ctx, db)
-		fmt.Println("Done")
+		fillDatabases(ctx, db, collection)
 		return
 	}
+	// dropdown values are saved last, so none means no finished load yet
 	if !readOptions(ctx, db) {
-		fmt.Println("No saved dropdown values, working them out. This may take a minute...")
-		loadOptions(ctx, db, collection)
-		saveOptions(ctx, db)
+		fillDatabases(ctx, db, collection)
 	}
 	startServer(db, collection)
+}
+
+// load the csv, then save the dropdown values
+func fillDatabases(ctx context.Context, db *sql.DB, collection *mongo.Collection) {
+	fmt.Println("Loading the data into both databases. This may take 1-5 minutes...")
+	loadData(ctx, db, collection, getenv("CSV_PATH", "data/Sales_transactions_2022_2025.csv"))
+	fmt.Println("Working out the dropdown values...")
+	loadOptions(ctx, db, collection)
+	saveOptions(ctx, db)
+	fmt.Println("Done")
 }
 
 // make table if missing
@@ -187,9 +191,10 @@ func setupSchema(ctx context.Context, db *sql.DB) {
 }
 
 func connectPostgres(ctx context.Context) *sql.DB {
-	address := fmt.Sprintf("postgres://%s:%s@localhost:5432/%s?sslmode=disable",
+	address := fmt.Sprintf("postgres://%s:%s@%s:5432/%s?sslmode=disable",
 		getenv("POSTGRES_USER", "postgres"),
 		getenv("POSTGRES_PASSWORD", ""),
+		getenv("POSTGRES_HOST", "localhost"),
 		getenv("POSTGRES_DB", "postgres"))
 	db, err := sql.Open("pgx", address)
 	if err != nil {
@@ -203,9 +208,10 @@ func connectPostgres(ctx context.Context) *sql.DB {
 }
 
 func connectMongo(ctx context.Context) *mongo.Client {
-	address := fmt.Sprintf("mongodb://%s:%s@localhost:27017",
+	address := fmt.Sprintf("mongodb://%s:%s@%s:27017",
 		getenv("MONGO_INITDB_ROOT_USERNAME", "root"),
-		getenv("MONGO_INITDB_ROOT_PASSWORD", ""))
+		getenv("MONGO_INITDB_ROOT_PASSWORD", ""),
+		getenv("MONGO_HOST", "localhost"))
 	// give up fast if mongo is down
 	clientOptions := options.Client().ApplyURI(address).SetServerSelectionTimeout(3 * time.Second)
 	client, err := mongo.Connect(clientOptions)

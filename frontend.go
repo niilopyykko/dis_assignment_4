@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"html/template"
 	"log"
 	"maps"
@@ -10,6 +11,7 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
+	"time"
 
 	"go.mongodb.org/mongo-driver/v2/mongo"
 )
@@ -153,7 +155,22 @@ func startServer(db *sql.DB, collection *mongo.Collection) {
 	app := &App{db: db, collection: collection}
 	http.HandleFunc("/", app.handleSearch)
 	http.HandleFunc("/update", app.handleUpdate)
-	log.Fatal(http.ListenAndServe(":"+getenv("PORT", "8080"), nil))
+	port := getenv("PORT", "8080")
+	fmt.Println("Open http://localhost:" + port)
+	var handler http.Handler = http.DefaultServeMux
+	if verbose {
+		handler = logRequests(handler)
+	}
+	log.Fatal(http.ListenAndServe(":"+port, handler))
+}
+
+// print every request and how long it took
+func logRequests(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		start := time.Now()
+		next.ServeHTTP(response, request)
+		log.Println(request.Method, request.URL, time.Since(start))
+	})
 }
 
 // row for the list. from the databases the choice reads, glued together

@@ -1,20 +1,20 @@
 # Assignment 4
 
 Go app that stores the sales CSV in Postgres (SQL) and MongoDB (NoSQL), with a web page to search and edit it.
-Needs Docker and Go. Run the commands in this folder.
+Needs Docker. Run the commands in this folder.
 
 ## Run
 
 ```
-docker compose up -d
-set -a; source .env; set +a
-go run . load
-go run .
+docker compose up
 ```
 
-`load` fills both databases and takes 1-5 minutes. It only needs to run once; add `-v` for more progress output.
+This starts both databases and the app, and prints all their logs. The first start loads the data, which takes 1-5 minutes.
 
-Open http://localhost:8080.
+Open http://localhost:8080 once the log says so. Ctrl+C stops everything.
+
+- `docker compose run --rm app load -v` loads the CSV again and overwrites edits
+- `docker compose down -v` also deletes the stored data
 
 ## Data
 
